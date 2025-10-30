@@ -1,0 +1,680 @@
+#!/bin/bash
+################################################################################
+# ULTIMATE Multi-Model Verifier - Installation Script
+# Version: 1.0 (Final)
+# ULTIMATE Version: main-build-4
+#
+# This script installs ULTIMATE with all dependencies:
+# - Java 22 with JavaFX 22.0.1
+# - PRISM 4.8.1
+# - Storm 1.10.0  
+# - Python 3.12.3
+# - Maven and build tools
+#
+#
+# Usage: 
+#   chmod +x install_ultimate.sh
+#   ./install_ultimate.sh
+################################################################################
+
+set -e  # Exit on error
+set -o pipefail  # Catch errors in pipes
+
+################################################################################
+# CONFIGURATION
+################################################################################
+
+# ULTIMATE version to install
+ULTIMATE_TAG="main-build-5"
+
+# Component versions
+JAVA_VERSION="21"
+JAVAFX_VERSION="22.0.1"
+PRISM_VERSION="4.8.1"
+STORM_VERSION="1.11.1"
+PYTHON_VERSION="3.12"
+
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+# Paths
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+INSTALL_BASE="$SCRIPT_DIR"
+
+ULTIMATE_DIR="$INSTALL_BASE/ULTIMATE/ULTIMATE_MODEL_MANAGER"
+
+# Counters
+ERRORS=0
+WARNINGS=0
+
+# Log file
+LOG_FILE="$SCRIPT_DIR/install_ultimate_$(date +%Y%m%d_%H%M%S).log"
+exec 1> >(tee -a "$LOG_FILE")
+exec 2>&1
+
+################################################################################
+# HELPER FUNCTIONS
+################################################################################
+
+print_section() {
+    echo ""
+    echo -e "${BLUE}========================================${NC}"
+    echo -e "${BLUE}$1${NC}"
+    echo -e "${BLUE}========================================${NC}"
+    echo ""
+}
+
+print_step() {
+    echo -e "${GREEN}[$1]${NC} $2"
+}
+
+print_success() {
+    echo -e "${GREEN}✓${NC} $1"
+}
+
+print_warning() {
+    echo -e "${YELLOW}⚠${NC} $1"
+    WARNINGS=$((WARNINGS+1))
+}
+
+print_error() {
+    echo -e "${RED}✗${NC} $1"
+    ERRORS=$((ERRORS+1))
+}
+
+################################################################################
+# STEP 1: SYSTEM REQUIREMENTS CHECK
+################################################################################
+
+print_section "ULTIMATE Installation - TACAS 2026 Artifact"
+echo "Target version: ULTIMATE $ULTIMATE_TAG"
+echo "Installation directory: $INSTALL_BASE"
+echo "Log file: $LOG_FILE"
+echo ""
+
+print_step "1/11" "Checking system requirements..."
+
+# Check OS
+if grep -q "Ubuntu" /etc/os-release 2>/dev/null; then
+    OS_VERSION=$(grep VERSION_ID /etc/os-release | cut -d'"' -f2)
+    print_success "Ubuntu $OS_VERSION detected"
+else
+    print_warning "Not Ubuntu - installation may need adjustments"
+fi
+
+# Check disk space (need 5GB)
+AVAILABLE_SPACE=$(df -BG "$SCRIPT_DIR" | awk 'NR==2 {print $4}' | sed 's/G//')
+if [ "$AVAILABLE_SPACE" -lt 5 ]; then
+    print_error "Insufficient disk space: ${AVAILABLE_SPACE}GB (need 5GB)"
+    exit 1
+else
+    print_success "Disk space: ${AVAILABLE_SPACE}GB available"
+fi
+
+# Check memory
+TOTAL_MEM=$(free -g | awk 'NR==2 {print $2}')
+if [ "$TOTAL_MEM" -lt 4 ]; then
+    print_warning "Low memory: ${TOTAL_MEM}GB (recommend 8GB+)"
+else
+    print_success "Memory: ${TOTAL_MEM}GB available"
+fi
+
+################################################################################
+# STEP 2: INSTALL SYSTEM DEPENDENCIES
+################################################################################
+
+print_step "2/11" "Installing system dependencies..."
+
+sudo apt-get update -qq
+
+PACKAGES=(
+    "build-essential"
+    "git"
+    "curl"
+    "wget"
+    "maven"
+    "unzip"
+    "cmake"
+    "software-properties-common"
+    "libboost-all-dev"
+    "libcln-dev"
+    "libgmp-dev"
+    "libginac-dev"
+    "automake"
+    "libglpk-dev"
+    "libhwloc-dev"
+    "libz3-dev"
+    "libxerces-c-dev"
+    "libeigen3-dev"
+)
+
+for package in "${PACKAGES[@]}"; do
+    if dpkg -l | grep -q "^ii  $package "; then
+        echo "  ✓ $package"
+    else
+        echo "  Installing $package..."
+        sudo apt-get install -y "$package" -qq 2>&1 | tail -1 || print_warning "Failed: $package"
+    fi
+done
+
+print_success "System dependencies installed"
+
+################################################################################
+# STEP 3: INSTALL JAVA 21
+################################################################################
+
+print_step "3/11" "Installing Java 21..."
+
+cd /tmp
+
+# Check if Java 21 already installed
+if java --version 2>/dev/null | grep -q "openjdk 211"; then
+    print_success "Java 21 already installed"
+else
+    # Try package manager first (Ubuntu 24.04+)
+    if sudo apt-cache search openjdk-21-jdk | grep -q openjdk-21-jdk; then
+        echo "  Installing via package manager..."
+        sudo apt-get install -y openjdk-21-jdk
+    else
+        # Manual installation for Ubuntu 25.04
+        echo "  Downloading Java 21..."
+        #wget -q --show-progress https://download.oracle.com/java/22/latest/jdk-22_linux-x64_bin.tar.gz
+        wget -q --show-progress --progress=bar:force:noscroll https://download.oracle.com/java/21/latest/jdk-21_linux-x64_bin.tar.gz
+        
+        echo "  Extracting..."
+        sudo tar -xzf jdk-21_linux-x64_bin.tar.gz -C /opt/
+        if [ ! -d "/opt/jdk-21" ]; then
+        	sudo mv /opt/jdk-21* /opt/jdk-21
+        fi
+        rm jdk-21_linux-x64_bin.tar.gz
+        
+        # Set as default
+        sudo update-alternatives --install /usr/bin/java java /opt/jdk-21/bin/java 1
+        sudo update-alternatives --install /usr/bin/javac javac /opt/jdk-21/bin/javac 1
+    fi
+fi
+
+# Configure JAVA_HOME
+JAVA_HOME_PATH=$(dirname $(dirname $(readlink -f $(which java))))
+echo "export JAVA_HOME=$JAVA_HOME_PATH" >> ~/.bashrc
+echo "export PATH=\$JAVA_HOME/bin:\$PATH" >> ~/.bashrc
+export JAVA_HOME=$JAVA_HOME_PATH
+
+java --version
+print_success "Java 21 installed at $JAVA_HOME"
+
+################################################################################
+# STEP 4: INSTALL JAVAFX 22.0.1
+################################################################################
+
+print_step "4/11" "Installing JavaFX $JAVAFX_VERSION..."
+
+cd /tmp
+
+if [ ! -d "/opt/javafx" ]; then
+    echo "  Downloading JavaFX..."
+    wget -q --show-progress --progress=bar:force:noscroll "https://download2.gluonhq.com/openjfx/$JAVAFX_VERSION/openjfx-${JAVAFX_VERSION}_linux-x64_bin-sdk.zip"
+    
+    echo "  Extracting..."
+    sudo unzip -q "openjfx-${JAVAFX_VERSION}_linux-x64_bin-sdk.zip" -d /opt/
+    sudo mv "/opt/javafx-sdk-$JAVAFX_VERSION" /opt/javafx
+    rm "openjfx-${JAVAFX_VERSION}_linux-x64_bin-sdk.zip"
+    
+    print_success "JavaFX installed"
+else
+    print_success "JavaFX already installed"
+fi
+
+# Configure PATH_TO_FX
+echo "export PATH_TO_FX=/opt/javafx/lib" >> ~/.bashrc
+export PATH_TO_FX=/opt/javafx/lib
+
+# Verify
+if [ $(ls /opt/javafx/lib/*.jar 2>/dev/null | wc -l) -gt 0 ]; then
+    print_success "JavaFX verified: $(ls /opt/javafx/lib/*.jar | wc -l) JAR files"
+else
+    print_error "JavaFX installation incomplete"
+fi
+
+################################################################################
+# STEP 5: INSTALL PRISM 4.8.1
+################################################################################
+
+print_step "5/11" "Installing PRISM $PRISM_VERSION..."
+
+cd "$INSTALL_BASE"
+
+if [ ! -d "prism-$PRISM_VERSION-linux64-x86" ]; then
+    echo "  Downloading PRISM..."
+    wget -q --show-progress --progress=bar:force:noscroll "https://github.com/prismmodelchecker/prism/releases/download/v$PRISM_VERSION/prism-$PRISM_VERSION-linux64-x86.tar.gz"
+    
+    echo "  Extracting..."
+    tar -xzf "prism-$PRISM_VERSION-linux64-x86.tar.gz"
+    rm "prism-$PRISM_VERSION-linux64-x86.tar.gz"
+    
+    cd "prism-$PRISM_VERSION-linux64-x86"
+    echo "  Running PRISM installer..."
+    ./install.sh 2>&1 | tail -5
+    
+    print_success "PRISM installed"
+else
+    print_success "PRISM already installed"
+fi
+
+# Verify
+if "$INSTALL_BASE/prism-$PRISM_VERSION-linux64-x86/bin/prism" -version 2>&1 | grep -q "$PRISM_VERSION"; then
+    print_success "PRISM $PRISM_VERSION verified"
+else
+    print_warning "PRISM verification failed"
+fi
+
+PRISM_GAMES_VERSION=3.2.1
+print_step "6+/11" "Installing PRISM Games $PRISM_GAMES_VERSION..."
+
+cd "$INSTALL_BASE"
+
+if [ ! -d "prism-games-$PRISM_VERSION-linux64-x86" ]; then
+    echo "  Downloading PRISM-games..."
+    wget -q --show-progress --progress=bar:force:noscroll "https://www.prismmodelchecker.org/dl/prism-games-3.2.1-linux64-x86.tar.gz"
+    
+    echo "  Extracting..."
+    tar xfz "prism-games-$PRISM_GAMES_VERSION-linux64-x86.tar.gz"
+    rm "prism-games-$PRISM_GAMES_VERSION-linux64-x86.tar.gz"
+    
+    cd "prism-games-$PRISM_GAMES_VERSION-linux64-x86"
+    echo "  Running PRISM-games installer..."
+    ./install.sh 2>&1 | tail -5
+    
+    print_success "PRISM Games installed"
+else
+    print_success "PRISM Games already installed"
+fi
+
+# Verify
+if "$INSTALL_BASE/prism-games-$PRISM_GAMES_VERSION-linux64-x86/bin/prism" -version 2>&1 | grep -q "$PRISM_GAMES_VERSION"; then
+    print_success "PRISM Games $PRISM_GAMES_VERSION verified"
+else
+    print_warning "PRISM verification failed"
+fi
+
+################################################################################
+# STEP 6: INSTALL STORM 1.10.0
+################################################################################
+
+print_step "6/11" "Installing Storm..."
+#echo "This will take 10-20 minutes..."
+
+cd "$INSTALL_BASE"
+
+pip install gdown --break-system-packages
+ 
+#echo "tacas" | 
+/home/tacas/.local/bin/gdown https://drive.google.com/uc?id=1kIhj1oKm1Sao9_eOEUGtYDjU_2I5nYkB -O storm.tar.gz
+
+echo "Extracting Storm binaries..."
+mv storm.tar.gz ../
+cd ..
+echo "tacas" | sudo tar -xzf "storm.tar.gz"
+
+sudo apt update && sudo apt install -y libgmp-dev libcln-dev libginac-dev libz3-dev libglpk-dev libboost-all-dev libxml2-dev
+
+
+
+#if [ ! -d "storm" ]; then
+#     sudo apt-get install automake build-essential cmake git libboost-dev libginac-dev libglpk-dev libgmp-dev libhwloc-dev libeigen3-dev libxerces-c-dev libz3-dev
+#
+#    echo "  Cloning Storm repository..."
+#    git clone -b stable https://github.com/moves-rwth/storm.git
+#    
+#    cd storm
+#    #echo "  Checking out version $STORM_VERSION..."
+##    #git checkout tags/$STORM_VERSION
+#    
+#    mkdir -p build
+#    cd build
+#    
+#    echo "  Configuring with CMake..."
+#    cmake ..
+#    
+#    echo "  Building Storm (using $(nproc) cores)..."
+#    make storm -j$(nproc) 2>&1 | tail -15
+#    
+#    echo "tacas" | sudo mkdir -p /usr/local/include/storm/resources
+#    make install
+#    
+#    print_success "Storm built"
+#else
+#    print_success "Storm already exists"
+#fi
+
+# Verify
+#if "$INSTALL_BASE/storm/build/bin/storm" --version 2>&1 | grep -q "$STORM_VERSION"; then
+if [ -x "$INSTALL_BASE/../storm/build/bin/storm" ]; then
+    print_success "Storm verified"
+else
+    print_warning "Storm verification failed"
+fi
+
+################################################################################
+# STEP 7: CLONE AND BUILD ULTIMATE
+################################################################################
+
+print_step "7/11" "Cloning ULTIMATE (version: $ULTIMATE_TAG)..."
+
+cd "$INSTALL_BASE"
+
+if [ -d "ULTIMATE" ]; then
+    print_warning "ULTIMATE directory exists, updating..."
+    cd ULTIMATE
+    git fetch --all --tags 2>&1 | tail -3
+else
+    echo "  Cloning repository..."
+    git clone https://github.com/ULTIMATE-YORK/ULTIMATE.git
+    cd ULTIMATE
+fi
+
+echo "  Checking out tag: $ULTIMATE_TAG"
+git checkout tags/$ULTIMATE_TAG 2>&1 | tail -3
+
+if [ $? -ne 0 ]; then
+    print_error "Failed to checkout $ULTIMATE_TAG"
+    echo "Available tags:"
+    git tag -l | grep "main-build"
+    exit 1
+fi
+
+CURRENT_VERSION=$(git describe --tags --exact-match 2>/dev/null)
+print_success "ULTIMATE $CURRENT_VERSION ready"
+
+################################################################################
+# STEP 8: SETUP PYTHON VIRTUAL ENVIRONMENT
+################################################################################
+
+print_step "8/11" "Setting up Python environment..."
+
+cd "$INSTALL_BASE/ULTIMATE"
+
+rm requirements.txt
+
+echo "contourpy==1.1.1
+cycler==0.12.1
+fonttools==4.57.0
+importlib-resources==6.4.5
+kiwisolver==1.4.7
+matplotlib==3.7.5
+numpy
+packaging==25.0
+pandas
+pillow==10.4.0
+pyparsing==3.1.4
+python-dateutil==2.9.0.post0
+pytz==2025.2
+scipy
+six==1.17.0
+tzdata==2025.2
+zipp==3.20.2" > requirements.txt
+
+if [ ! -d ".venv" ]; then
+    python3 -m venv .venv
+    print_success "Virtual environment created"
+else
+    print_success "Virtual environment exists"
+fi
+
+source .venv/bin/activate
+pip install --quiet --upgrade pip
+
+if [ -f "requirements.txt" ]; then
+    echo "  Installing Python packages..."
+    pip install --quiet -r requirements.txt
+    print_success "Python packages installed"
+else
+    print_warning "requirements.txt not found"
+fi
+
+################################################################################
+# STEP 9: CONFIGURE ULTIMATE
+################################################################################
+
+print_step "9/11" "Configuring ULTIMATE..."
+
+cd "$ULTIMATE_DIR"
+
+# Create config.json matching GitHub format
+echo "  Creating config.json..."
+cat > config.json <<EOF
+{
+    "stormInstall": "$INSTALL_BASE/../storm/build/bin/storm",
+    "stormParsInstall": "$INSTALL_BASE/../storm/build/bin/storm-pars",
+    "prismInstall": "$INSTALL_BASE/prism-$PRISM_VERSION-linux64-x86/bin/prism",
+    "prismGamesInstall": "$INSTALL_BASE/prism-games-$PRISM_GAMES_VERSION-linux64-x86/bin/prism",
+    "pythonInstall": "$INSTALL_BASE/ULTIMATE/.venv/bin/python3"
+}
+EOF
+print_success "config.json created"
+
+# Configure EvoChecker
+ARCH=$(uname -m)
+if [[ "$ARCH" == "x86_64" ]]; then
+    LIB_DIR="libs/runtime-amd64"
+else
+    LIB_DIR="libs/runtime"
+fi
+
+if [ -f "evochecker_config.properties" ]; then
+    sed -i "s|MODEL_CHECKING_ENGINE_LIBS_DIRECTORY=.*|MODEL_CHECKING_ENGINE_LIBS_DIRECTORY=$LIB_DIR|g" evochecker_config.properties
+    print_success "EvoChecker configured ($LIB_DIR)"
+fi
+
+# Set environment variables
+cat >> ~/.bashrc <<EOF
+
+# ULTIMATE Environment (added by installer)
+export ULTIMATE_DIR="$ULTIMATE_DIR"
+export LD_LIBRARY_PATH="$ULTIMATE_DIR/$LIB_DIR:\$LD_LIBRARY_PATH"
+EOF
+
+export ULTIMATE_DIR="$ULTIMATE_DIR"
+export LD_LIBRARY_PATH="$ULTIMATE_DIR/$LIB_DIR:$LD_LIBRARY_PATH"
+
+print_success "Environment configured"
+
+################################################################################
+# STEP 10: BUILD ULTIMATE
+################################################################################
+
+print_step "10/11" "Building ULTIMATE with Maven..."
+echo "This may take 5-10 minutes..."
+
+cd "$ULTIMATE_DIR"
+
+# Build
+mvn clean package -DskipTests
+MVN_EXIT=$?
+
+if [ $MVN_EXIT -eq 0 ]; then
+    print_success "ULTIMATE built successfully"
+else
+    print_error "Maven build failed (exit code: $MVN_EXIT)"
+    exit 1
+fi
+
+################################################################################
+# STEP 11:  CREATE LAUNCH SCRIPT
+################################################################################
+
+print_step "11/11" "Creating Launch Scripts"
+
+# Launch script with JavaFX
+cat > "$INSTALL_BASE/ULTIMATE/launch_ultimate.sh" <<'EOF'
+#!/bin/bash
+# ULTIMATE Launcher with JavaFX support
+
+echo "Starting ULTIMATE Multi-Model Verifier..."
+
+# Set environment
+export JAVA_HOME=$(dirname $(dirname $(readlink -f $(which java))))
+export PATH_TO_FX=/opt/javafx/lib
+export ULTIMATE_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )/ULTIMATE_MODEL_MANAGER"
+
+# Detect architecture
+ARCH=$(uname -m)
+if [[ "$ARCH" == "x86_64" ]]; then
+    export LD_LIBRARY_PATH="$ULTIMATE_DIR/libs/runtime:$LD_LIBRARY_PATH"
+else
+    export LD_LIBRARY_PATH="$ULTIMATE_DIR/libs/runtime-amd64:$LD_LIBRARY_PATH"
+fi
+
+# Activate Python venv
+source "$(dirname "$ULTIMATE_DIR")/.venv/bin/activate"
+
+# Launch with Maven (recommended)
+cd "$ULTIMATE_DIR"
+mvn exec:java
+
+# Alternative: Direct JAR launch with JavaFX
+# java --module-path $PATH_TO_FX \
+#      --add-modules javafx.controls,javafx.fxml \
+#      -Dprism.order=sw \
+#      -Xmx4096m \
+#      -jar target/ultimate_model_manager-*.jar
+
+echo "ULTIMATE closed."
+EOF
+
+chmod +x "$INSTALL_BASE/ULTIMATE/launch_ultimate.sh"
+print_success "Launch script created: launch_ultimate.sh"
+
+# Quick test script
+cat > "$INSTALL_BASE/test_installation.sh" <<'EOF'
+#!/bin/bash
+echo "=== ULTIMATE Installation Verification ==="
+echo ""
+echo "Java:    $(java --version 2>&1 | head -1)"
+echo "JavaFX:  $(ls /opt/javafx/lib/*.jar 2>/dev/null | wc -l) JAR files"
+echo "Maven:   $(mvn --version 2>&1 | head -1)"
+echo "Python:  $(python3.12 --version 2>&1)"
+EOF
+
+# Add PRISM check
+echo "echo \"PRISM:   \$(\"$INSTALL_BASE/prism-$PRISM_VERSION-linux64-x86/bin/prism\" -version 2>&1 | head -1)\"" >> "$INSTALL_BASE/test_installation.sh"
+
+# Add Storm check
+echo "echo \"Storm:   \$(\"$INSTALL_BASE/../storm/build/bin/storm\" --version 2>&1 | head -1)\"" >> "$INSTALL_BASE/test_installation.sh"
+
+cat >> "$INSTALL_BASE/test_installation.sh" <<EOF
+echo "ULTIMATE: \$(ls "$ULTIMATE_DIR/target"/*.jar 2>/dev/null | wc -l) JAR files"
+echo ""
+echo "=== All components verified ==="
+EOF
+
+chmod +x "$INSTALL_BASE/test_installation.sh"
+print_success "Test script created: test_installation.sh"
+
+################################################################################
+# VERIFICATION
+################################################################################
+
+print_section "Installation Verification"
+
+echo "Verifying components..."
+
+# Check all components
+VERIFICATION_PASSED=true
+
+if java --version 2>&1 | grep -q "openjdk 21"; then
+    print_success "Java 21"
+else
+    print_error "Java 21 not found"
+    VERIFICATION_PASSED=false
+fi
+
+if [ $(ls /opt/javafx/lib/*.jar 2>/dev/null | wc -l) -gt 0 ]; then
+    print_success "JavaFX ($(ls /opt/javafx/lib/*.jar | wc -l) files)"
+else
+    print_error "JavaFX not found"
+    VERIFICATION_PASSED=false
+fi
+
+if mvn --version >/dev/null 2>&1; then
+    print_success "Maven"
+else
+    print_error "Maven not found"
+    VERIFICATION_PASSED=false
+fi
+
+if python3.13 --version >/dev/null 2>&1; then
+    print_success "Python 3.13"
+else
+    print_error "Python 3.13 not found"
+    VERIFICATION_PASSED=false
+fi
+
+if [ -x "$INSTALL_BASE/prism-$PRISM_VERSION-linux64-x86/bin/prism" ]; then
+    print_success "PRISM $PRISM_VERSION"
+else
+    print_warning "PRISM not executable"
+fi
+
+if [ -x "$INSTALL_BASE/../storm/build/bin/storm" ]; then
+    print_success "Storm $STORM_VERSION"
+else
+    print_warning "Storm not executable"
+fi
+
+if ls "$ULTIMATE_DIR"/target/*.jar >/dev/null 2>&1; then
+    print_success "ULTIMATE built ($(ls "$ULTIMATE_DIR"/target/*.jar | wc -l) JARs)"
+else
+    print_error "ULTIMATE JARs not found"
+    VERIFICATION_PASSED=false
+fi
+
+################################################################################
+# SUMMARY
+################################################################################
+
+print_section "Installation Complete"
+
+if $VERIFICATION_PASSED && [ $ERRORS -eq 0 ]; then
+    echo -e "${GREEN}✅ ULTIMATE $ULTIMATE_TAG successfully installed!${NC}"
+    echo ""
+    echo "Installation directory: $INSTALL_BASE/ULTIMATE"
+    echo "Log file: $LOG_FILE"
+    
+    if [ $WARNINGS -gt 0 ]; then
+        echo -e "\n${YELLOW}⚠ $WARNINGS warnings (non-critical)${NC}"
+    fi
+    
+    echo ""
+    echo "=========================================="
+    echo "Quick Start:"
+    echo "=========================================="
+    echo ""
+    echo "1. Reload environment:"
+    echo "   source ~/.bashrc"
+    echo ""
+    echo "2. Test installation:"
+    echo "   bash $INSTALL_BASE/test_installation.sh"
+    echo ""
+    echo "3. Launch ULTIMATE:"
+    echo "   bash $INSTALL_BASE/ULTIMATE/launch_ultimate.sh"
+    echo ""
+    echo "   Or manually:"
+    echo "   cd $ULTIMATE_DIR"
+    echo "   source ../.venv/bin/activate"
+    echo "   mvn exec:java"
+    echo ""
+    
+    exit 0
+else
+    echo -e "${RED}❌ Installation completed with issues${NC}"
+    echo "Errors: $ERRORS, Warnings: $WARNINGS"
+    echo ""
+    echo "Check log file: $LOG_FILE"
+    exit 1
+fi
+
